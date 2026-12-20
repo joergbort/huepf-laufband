@@ -30,7 +30,7 @@ export class Bewegung {
     this.schwelle = 0.40 - stufe * 0.03;
   }
 
-  async starten(video, status) {
+  async starten(video, status, wunsch = 'GPU') {
     status('Kamera wird gestartet …');
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
@@ -49,32 +49,42 @@ export class Bewegung {
       minPosePresenceConfidence: 0.5,
       minTrackingConfidence: 0.5,
     });
+    const andere = wunsch === 'GPU' ? 'CPU' : 'GPU';
     try {
-      this.erkenner = await PoseLandmarker.createFromOptions(dateien, optionen('GPU'));
-      this.modus = 'GPU';
+      this.erkenner = await PoseLandmarker.createFromOptions(dateien, optionen(wunsch));
+      this.modus = wunsch;
     } catch {
-      this.erkenner = await PoseLandmarker.createFromOptions(dateien, optionen('CPU'));
-      this.modus = 'CPU';
+      this.erkenner = await PoseLandmarker.createFromOptions(dateien, optionen(andere));
+      this.modus = andere;
     }
     this.video = video;
     this.schleife();
   }
 
+  // Nur rechnen, wenn die Kamera wirklich ein neues Bild liefert (meist 30 pro Sekunde),
+  // statt bei jedem Bildschirmbild nachzusehen.
   schleife() {
     const v = this.video;
-    let letzteZeit = -1, bilder = 0, fpsStart = performance.now();
+    let letzteZeit = -1, bilder = 0, fpsStart = performance.now(), summe = 0;
+    this.dauer = 0;
+    const naechstes = () => v.requestVideoFrameCallback ? v.requestVideoFrameCallback(tick) : requestAnimationFrame(tick);
     const tick = () => {
       if (v.readyState >= 2 && v.currentTime !== letzteZeit) {
         letzteZeit = v.currentTime;
         const t = performance.now();
         const ergebnis = this.erkenner.detectForVideo(v, t);
         this.analyse(ergebnis.landmarks?.[0], t);
+        summe += performance.now() - t;
         bilder++;
-        if (t - fpsStart > 1000) { this.fps = Math.round(bilder * 1000 / (t - fpsStart)); bilder = 0; fpsStart = t; }
+        if (t - fpsStart > 1000) {
+          this.fps = Math.round(bilder * 1000 / (t - fpsStart));
+          this.dauer = Math.round(summe / bilder);
+          bilder = 0; summe = 0; fpsStart = t;
+        }
       }
-      requestAnimationFrame(tick);
+      naechstes();
     };
-    tick();
+    naechstes();
   }
 
   analyse(lm, t) {

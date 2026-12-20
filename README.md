@@ -18,6 +18,12 @@ Lokal am PC: `python3 -m http.server 8000` im Ordner, dann `http://localhost:800
 - **Sprunghilfe:** Kommt ein Hindernis, erscheint vor der Figur ein grünes Tor mit Zone auf dem Band. Ist das Hindernis in der Zone, wird sie gelb und „HÜPF!“ erscheint – jetzt springen. Abschaltbar in den Einstellungen, ebenso die durchsichtige Spielfigur.
 - Ohne Kamera: Tippen oder Leertaste.
 
+## Wenn es ruckelt
+- Unter „Einstellungen“ die **Leistungsanzeige** einschalten: unten links stehen dann Bilder pro Sekunde von Spiel und Körpererkennung.
+- **Grafik**: „Automatisch“ schaltet selbst herunter, wenn das Spiel unter 45 Bilder/s fällt. Sonst „Schnell“ von Hand wählen.
+- **Körpererkennung rechnet auf**: „Prozessor“ ausprobieren – dann teilen sich 3D-Grafik und Erkennung nicht den Grafikchip. Wird beim nächsten Laden übernommen.
+- Handy am Ladekabel, Energiesparmodus aus. Bildschirmübertragung zum Fernseher kostet zusätzlich Leistung.
+
 ## Dateien
 - `index.html` – Seite und Menü
 - `spiel.js` – Spiel-Logik, Anzeige (Herzen, Punkte, Texte) und Kamerabild

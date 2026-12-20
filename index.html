@@ -81,6 +81,21 @@ ul{padding-left:20px;margin:8px 0;color:#3b4a63}
       <label class="zeile"><input type="checkbox" id="vorschau"> Kamerabild beim Spielen zeigen</label>
       <label class="zeile"><input type="checkbox" id="durchsichtig"> Spielfigur durchsichtig</label>
       <label class="zeile"><input type="checkbox" id="hilfe"> Sprunghilfe (Sprungzone und „HÜPF!“)</label>
+      <label>Grafik
+        <select id="grafik">
+          <option value="auto">Automatisch (empfohlen)</option>
+          <option value="hoch">Hoch – am schönsten</option>
+          <option value="normal">Normal</option>
+          <option value="schnell">Schnell – am flüssigsten</option>
+        </select>
+      </label>
+      <label>Körpererkennung rechnet auf
+        <select id="erkennung">
+          <option value="GPU">Grafikchip (Standard)</option>
+          <option value="CPU">Prozessor – ausprobieren, falls es ruckelt</option>
+        </select>
+      </label>
+      <label class="zeile"><input type="checkbox" id="leistung"> Leistungsanzeige (Bilder pro Sekunde)</label>
     </details>
   </div>
 </div>

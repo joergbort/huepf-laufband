@@ -68,17 +68,33 @@ const TEX = {
 
 const std = (farbe, rau = 0.7, metall = 0, extra = {}) => new THREE.MeshStandardMaterial({ color: farbe, roughness: rau, metalness: metall, ...extra });
 
+// Mehrere Teile (gleiches Material, eigene Farbe) zu einem Körper verschmelzen: spart Zeichenaufrufe
+function verschmelzen(teile) {
+  const pos = [], nor = [], farb = [], c = new THREE.Color();
+  for (const { geo, matrix, farbe } of teile) {
+    const g = (geo.index ? geo.toNonIndexed() : geo.clone()).applyMatrix4(matrix);
+    pos.push(...g.attributes.position.array); nor.push(...g.attributes.normal.array);
+    c.setHex(farbe);
+    for (let i = 0; i < g.attributes.position.count; i++) farb.push(c.r, c.g, c.b);
+  }
+  const erg = new THREE.BufferGeometry();
+  erg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  erg.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  erg.setAttribute('color', new THREE.Float32BufferAttribute(farb, 3));
+  return erg;
+}
+const matrix = (x, y, z, sx = 1, sy = sx, sz = sx) => new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion(), new THREE.Vector3(sx, sy, sz));
+
 function schatten(obj, werfen = true, empfangen = false) {
   obj.traverse(o => { if (o.isMesh) { o.castShadow = werfen; o.receiveShadow = empfangen; } });
   return obj;
 }
 
 export class Grafik3D {
-  constructor(canvas) {
-    const r = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    r.setPixelRatio(Math.min(devicePixelRatio || 1, 1.5));
+  constructor(canvas, qualitaet = 'normal') {
+    const r = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: qualitaet !== 'schnell', powerPreference: 'high-performance' });
     r.shadowMap.enabled = true;
-    r.shadowMap.type = THREE.PCFSoftShadowMap;
+    r.shadowMap.type = THREE.PCFShadowMap;
     r.toneMapping = THREE.ACESFilmicToneMapping;
     r.toneMappingExposure = 1.05;
 
@@ -103,6 +119,7 @@ export class Grafik3D {
     Object.assign(sonne.shadow.camera, { left: -6, right: 6, top: 10, bottom: -10, near: 1, far: 30 });
     sonne.shadow.bias = -0.0005; sonne.shadow.normalBias = 0.03;
     sz.add(sonne, sonne.target);
+    this.sonne = sonne;
 
     this.baueLandschaft();
     this.baueBand();
@@ -112,9 +129,27 @@ export class Grafik3D {
     this.objekte = new Map();
     this.vorlagen = {};
     this.vek = new THREE.Vector3();
+    this.breite = innerWidth; this.hoehe = innerHeight;
+    this.setQualitaet(qualitaet);
+  }
+
+  // hoch: volle Schärfe und feine Schatten · normal: Standard · schnell: für schwächere Geräte
+  setQualitaet(q) {
+    this.qualitaet = q;
+    const dpr = devicePixelRatio || 1;
+    this.renderer.setPixelRatio({ hoch: Math.min(dpr, 1.5), normal: 1, schnell: 0.75 }[q] || 1);
+    this.sonne.castShadow = q !== 'schnell';
+    const karte = q === 'hoch' ? 1024 : 512;
+    if (this.sonne.shadow.mapSize.x !== karte) {
+      this.sonne.shadow.mapSize.set(karte, karte);
+      this.sonne.shadow.map?.dispose(); this.sonne.shadow.map = null;
+    }
+    this.deko.forEach((g, i) => { g.visible = q !== 'schnell' || i % 2 === 0; });
+    this.groesse(this.breite, this.hoehe);
   }
 
   groesse(w, h) {
+    this.breite = w; this.hoehe = h;
     this.renderer.setSize(w, h, false);
     this.kamera.aspect = w / h;
     // Hochformat: etwas weiter weg, damit das Band ins Bild passt
@@ -171,11 +206,10 @@ export class Grafik3D {
       const streifen = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.02, BAND_LAENGE), gelb);
       streifen.position.set(s * (BAND_HALB + 0.05), 0.145, mitteZ);
       sz.add(schiene, streifen);
-      for (let z = 2; z > -BAND_LAENGE + 3; z -= 3) {
-        const bein = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.5, 0.12), metall);
-        bein.position.set(s * (BAND_HALB + 0.12), -0.42, z); bein.castShadow = true;
-        sz.add(bein);
-      }
+      const zs = []; for (let z = 2; z > -BAND_LAENGE + 3; z -= 3) zs.push(z);
+      const beine = new THREE.InstancedMesh(new THREE.BoxGeometry(0.12, 0.5, 0.12), metall, zs.length);
+      zs.forEach((z, i) => beine.setMatrixAt(i, matrix(s * (BAND_HALB + 0.12), -0.42, z)));
+      sz.add(beine);
     }
     // Sprungzone: leuchtender Bereich auf dem Band + Lichtleisten an den Schienen
     this.zone = new THREE.Mesh(new THREE.PlaneGeometry(BAND_HALB * 2, 1),
@@ -195,34 +229,35 @@ export class Grafik3D {
   }
 
   baueDeko() {
-    const stamm = std(0x6b4423, 0.9), blaetter = [std(0x2f7d3a, 0.85, 0, { flatShading: true }), std(0x3f9446, 0.85, 0, { flatShading: true }), std(0x5aa83f, 0.85, 0, { flatShading: true })];
+    const stamm = std(0x6b4423, 0.9), blaetter = [std(0x2f7d3a, 0.85, 0, { flatShading: true })];
+    const laub = std(0xffffff, 0.85, 0, { flatShading: true, vertexColors: true }), gruen = [0x2f7d3a, 0x3f9446, 0x5aa83f];
     const krone = new THREE.IcosahedronGeometry(1, 1);
     this.deko = [];
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 24; i++) {
       const g = new THREE.Group(), art = i % 5;
       if (art < 3) { // Baum
         const hoehe = 1.4 + (i * 0.37) % 1.2;
         const s = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.2, hoehe, 7), stamm);
         s.position.y = hoehe / 2; g.add(s);
-        for (let k = 0; k < 3; k++) {
-          const c = new THREE.Mesh(krone, blaetter[(i + k) % 3]);
+        g.add(new THREE.Mesh(verschmelzen([0, 1, 2].map(k => {
           const r = 0.7 + ((i + k) * 0.29) % 0.4;
-          c.scale.set(r, r * 0.9, r); c.position.set((k - 1) * 0.45, hoehe + 0.4 + (k % 2) * 0.45, ((k * 7) % 3 - 1) * 0.25);
-          g.add(c);
-        }
+          return { geo: krone, farbe: gruen[(i + k) % 3], matrix: matrix((k - 1) * 0.45, hoehe + 0.4 + (k % 2) * 0.45, ((k * 7) % 3 - 1) * 0.25, r, r * 0.9, r) };
+        })), laub));
       } else if (art === 3) { // Busch
-        for (let k = 0; k < 3; k++) {
-          const c = new THREE.Mesh(krone, blaetter[(i + k) % 3]);
-          c.scale.setScalar(0.5 + k * 0.08); c.position.set((k - 1) * 0.5, 0.4, 0); g.add(c);
-        }
+        g.add(new THREE.Mesh(verschmelzen([0, 1, 2].map(k => ({ geo: krone, farbe: gruen[(i + k) % 3], matrix: matrix((k - 1) * 0.5, 0.4, 0, 0.5 + k * 0.08) }))), laub));
       } else { // Blumen
+        // als Instanzen: 6 Blumen in nur 2 Zeichenaufrufen
         const farben = [0xff6fae, 0xffd23f, 0xffffff, 0xb07cff];
+        const stiele = new THREE.InstancedMesh(this.stielGeo ||= new THREE.CylinderGeometry(0.015, 0.015, 0.35), blaetter[0], 6);
+        const blueten = new THREE.InstancedMesh(this.bluetenGeo ||= new THREE.SphereGeometry(0.07, 8, 6), std(0xffffff, 0.6), 6);
+        const m = new THREE.Matrix4(), farbe = new THREE.Color();
         for (let k = 0; k < 6; k++) {
-          const stiel = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.35), blaetter[0]);
-          const bl = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 6), std(farben[k % 4], 0.6));
           const x = (k % 3 - 1) * 0.25, z = (Math.floor(k / 3) - 0.5) * 0.3;
-          stiel.position.set(x, 0.17, z); bl.position.set(x, 0.36, z); g.add(stiel, bl);
+          stiele.setMatrixAt(k, m.makeTranslation(x, 0.17, z));
+          blueten.setMatrixAt(k, m.makeTranslation(x, 0.36, z));
+          blueten.setColorAt(k, farbe.setHex(farben[k % 4]));
         }
+        g.add(stiele, blueten);
       }
       schatten(g, art < 4);
       const seite = i % 2 ? 1 : -1;
@@ -292,13 +327,15 @@ export class Grafik3D {
       }
       const bl = new THREE.Mesh(new THREE.SphereGeometry(0.075, 12, 8), std(0xff6fae, 0.5)); bl.position.y = 0.93; g.add(bl);
       // Stacheln
-      const stMat = std(0xf2f0d0, 0.6), stGeo = new THREE.ConeGeometry(0.012, 0.07, 4);
+      const stacheln = new THREE.InstancedMesh(new THREE.ConeGeometry(0.012, 0.07, 4), std(0xf2f0d0, 0.6), 26);
+      const hilf = new THREE.Object3D();
       for (let i = 0; i < 26; i++) {
-        const a = i * 2.4, y = 0.15 + (i / 26) * 0.65, st = new THREE.Mesh(stGeo, stMat);
-        st.position.set(Math.cos(a) * 0.18, y, Math.sin(a) * 0.18);
-        st.lookAt(Math.cos(a) * 2, y, Math.sin(a) * 2); st.rotateX(Math.PI / 2);
-        g.add(st);
+        const a = i * 2.4, y = 0.15 + (i / 26) * 0.65;
+        hilf.position.set(Math.cos(a) * 0.18, y, Math.sin(a) * 0.18);
+        hilf.lookAt(Math.cos(a) * 2, y, Math.sin(a) * 2); hilf.rotateX(Math.PI / 2); hilf.updateMatrix();
+        stacheln.setMatrixAt(i, hilf.matrix);
       }
+      g.add(stacheln);
     } else if (art === 'fass') {
       const punkte = [];
       for (let i = 0; i <= 12; i++) { const y = -0.5 + i / 12; punkte.push(new THREE.Vector2(0.3 + 0.06 * Math.cos(y * Math.PI), y)); }

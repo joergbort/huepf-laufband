@@ -4,26 +4,44 @@ import { Grafik3D } from './grafik3d.js';
 
 const $ = id => document.getElementById(id);
 const cv = $('spiel'), ctx = cv.getContext('2d');
-const welt = new Grafik3D($('welt'));
+let welt; // 3D-Welt, wird nach dem Laden der Einstellungen erzeugt
 
 // ---------- Welt-Maße: das Spiel rechnet immer mit 720 Einheiten Höhe ----------
 const H = 720;
 let W = 1280, S = 1;
 function groesse() {
-  const dpr = Math.min(devicePixelRatio || 1, 2);
+  const dpr = Math.min(devicePixelRatio || 1, 1.5); // Anzeige-Ebene: scharf genug, aber sparsam
   cv.width = Math.round(innerWidth * dpr);
   cv.height = Math.round(innerHeight * dpr);
   S = cv.height / H;
   W = cv.width / S;
-  welt.groesse(innerWidth, innerHeight);
+  welt?.groesse(innerWidth, innerHeight);
 }
 addEventListener('resize', groesse);
 groesse();
 
 // ---------- Einstellungen ----------
-const einst = Object.assign({ empf: 5, tempo: 'normal', ton: true, vorschau: true, durchsichtig: true, hilfe: true, rekord: 0 }, laden());
+const einst = Object.assign({ empf: 5, tempo: 'normal', ton: true, vorschau: true, durchsichtig: true, hilfe: true, grafik: 'auto', erkennung: 'GPU', leistung: false, rekord: 0 }, laden());
 function laden() { try { return JSON.parse(localStorage.getItem('huepfband')) || {}; } catch { return {}; } }
 function speichern() { try { localStorage.setItem('huepfband', JSON.stringify(einst)); } catch { /* egal */ } }
+
+welt = new Grafik3D($('welt'), einst.grafik === 'auto' ? 'normal' : einst.grafik);
+groesse();
+
+// Automatische Grafikstufe: wird es ruckelig, schaltet das Spiel eine Stufe herunter
+const leistung = { bilder: 0, zeit: 0, fps: 0, schlechteMessungen: 0 };
+function leistungMessen(dt) {
+  leistung.bilder++; leistung.zeit += dt;
+  if (leistung.zeit < 2) return;
+  leistung.fps = Math.round(leistung.bilder / leistung.zeit);
+  leistung.bilder = 0; leistung.zeit = 0;
+  if (einst.grafik !== 'auto' || zustand !== 'spiel') return;
+  leistung.schlechteMessungen = leistung.fps < 45 ? leistung.schlechteMessungen + 1 : 0;
+  if (leistung.schlechteMessungen >= 2 && welt.qualitaet !== 'schnell') {
+    welt.setQualitaet(welt.qualitaet === 'hoch' ? 'normal' : 'schnell');
+    leistung.schlechteMessungen = 0;
+  }
+}
 
 const START_TEMPO = { langsam: 300, normal: 380, schnell: 470 };
 const SPRUNG_KRAFT = 800, RIESEN_KRAFT = 1000, SCHWERKRAFT = 1880; // Sprunghöhe 170 bzw. 266, Flugzeit ca. 0,85 s
@@ -122,6 +140,10 @@ const menue = $('menue'), status = $('status'), menueKnopf = $('menueKnopf');
 $('empf').value = einst.empf; $('empfWert').textContent = einst.empf;
 $('tempo').value = einst.tempo; $('ton').checked = einst.ton; $('vorschau').checked = einst.vorschau;
 $('durchsichtig').checked = einst.durchsichtig; $('hilfe').checked = einst.hilfe;
+$('grafik').value = einst.grafik; $('erkennung').value = einst.erkennung; $('leistung').checked = einst.leistung;
+$('grafik').addEventListener('change', e => { einst.grafik = e.target.value; speichern(); welt.setQualitaet(einst.grafik === 'auto' ? 'normal' : einst.grafik); });
+$('erkennung').addEventListener('change', e => { einst.erkennung = e.target.value; speichern(); if (kamera) zeigeStatus('Wird beim nächsten Laden der Seite übernommen.'); });
+$('leistung').addEventListener('change', e => { einst.leistung = e.target.checked; speichern(); });
 $('durchsichtig').addEventListener('change', e => { einst.durchsichtig = e.target.checked; speichern(); });
 $('hilfe').addEventListener('change', e => { einst.hilfe = e.target.checked; speichern(); });
 $('empf').addEventListener('input', e => {
@@ -153,7 +175,7 @@ $('mitKamera').addEventListener('click', async () => {
   }
   $('mitKamera').disabled = true;
   try {
-    await bew.starten($('video'), zeigeStatus);
+    await bew.starten($('video'), zeigeStatus, einst.erkennung);
     kamera = true;
     zeigeStatus('');
     await vollbild();
@@ -512,9 +534,12 @@ function zeichne() {
     const bw = Math.min(220, W * 0.22);
     zeichneVorschau(W - bw - 20, H - bw * 0.75 - 20, bw, bw * 0.75);
   }
-  if (kamera) {
-    ctx.font = '500 14px sans-serif'; ctx.fillStyle = 'rgba(22,35,58,.6)'; ctx.textAlign = 'left';
-    ctx.fillText(`Erkennung: ${bew.fps} Bilder/s (${bew.modus})`, 16, H - 14);
+  if (einst.leistung) {
+    const zeile = `Spiel: ${leistung.fps} Bilder/s · Grafik: ${welt.qualitaet}` +
+      (kamera ? ` · Erkennung: ${bew.fps} Bilder/s, ${bew.dauer} ms (${bew.modus})` : '');
+    ctx.font = '600 16px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = 'rgba(255,255,255,.8)'; ctx.fillRect(8, H - 34, ctx.measureText(zeile).width + 16, 28);
+    ctx.fillStyle = '#16233a'; ctx.fillText(zeile, 16, H - 14);
   }
 }
 
@@ -522,13 +547,16 @@ function zeichne() {
 let letzte = performance.now();
 let pausiert = false; // nur für Tests
 function schleife(jetzt) {
-  const dt = pausiert ? 0 : Math.min(0.05, (jetzt - letzte) / 1000);
+  // Spielzeit folgt der echten Zeit, auch wenn mal ein Bild länger dauert.
+  // Große Schritte werden in kleine zerlegt, damit Sprünge und Treffer genau bleiben.
+  const dt = pausiert ? 0 : Math.min(0.1, (jetzt - letzte) / 1000);
   letzte = jetzt; uhr += dt;
-  update(dt);
+  leistungMessen(dt);
+  for (let rest = dt; rest > 1e-6; rest -= 1 / 60) update(Math.min(rest, 1 / 60));
   zeichne();
   requestAnimationFrame(schleife);
 }
 requestAnimationFrame(schleife);
 
 // Nur für automatische Tests (?test in der Adresse): Spielzeit vorspulen
-if (location.search.includes('test')) window.spielTest = { halt: () => { pausiert = true; }, springen: () => springen(), zone: () => sprungZone(), vorspulen: (sek) => { for (let i = 0; i < sek * 30; i++) { uhr += 1 / 30; update(1 / 30); } }, zustand: () => zustand, s: () => s };
+if (location.search.includes('test')) window.spielTest = { welt: () => welt, halt: () => { pausiert = true; }, springen: () => springen(), zone: () => sprungZone(), vorspulen: (sek) => { for (let i = 0; i < sek * 30; i++) { uhr += 1 / 30; update(1 / 30); } }, zustand: () => zustand, s: () => s };
